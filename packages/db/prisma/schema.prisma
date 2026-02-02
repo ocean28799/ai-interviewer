@@ -1,0 +1,233 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id       String  @id @default(cuid())
+  email    String  @unique
+  name     String?
+  password String? // Hashed password for authentication
+  isGuest  Boolean @default(false) // True for guest users (no login required)
+
+  // Profile & Career info (for personalized interviews)
+  career          String? // e.g., "Software Engineer", "Product Manager"
+  targetRole      String? // What role they're aiming for
+  experienceYears Int? // Years of experience
+  skills          Json? // Array of skills
+  education       String? // Education background
+  bio             String? @db.Text // Short bio
+
+  // Resume data
+  resumeUrl      String?
+  resumeAnalysis Json? // AI analysis results
+  generatedCV    Json? // AI-generated CV data
+
+  // Credits system (legacy - keeping for backward compatibility)
+  credits Int @default(0)
+
+  // Daily free usage (1 free 15-min interview per day)
+  lastFreeUsage DateTime? // Last time user used their daily free interview
+
+  // Gamification & Streaks
+  totalXp          Int       @default(0) // Total experience points earned
+  currentStreak    Int       @default(0) // Current daily practice streak
+  longestStreak    Int       @default(0) // Best streak achieved
+  lastPracticeDate DateTime? // Last day user practiced
+  totalInterviews  Int       @default(0) // Total completed interviews
+  averageScore     Float? // Average interview score
+  achievements     Json? // Array of unlocked achievement IDs
+  weeklyXp         Int       @default(0) // XP earned this week (for leaderboard)
+  weekStartDate    DateTime? // When current week started
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  interviews        InterviewSession[]
+  creditPurchases   CreditPurchase[]
+  purchasedVouchers VoucherCode[]      @relation("PurchasedCodes")
+  ownedVouchers     VoucherCode[]      @relation("OwnedCodes")
+  voucherPurchases  VoucherPurchase[]
+
+  @@index([email])
+  @@index([totalXp])
+  @@index([weeklyXp])
+}
+
+// Credit purchase history
+model CreditPurchase {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Package info
+  packageType String // "single", "five_pack", "ten_pack"
+  credits     Int // Number of credits purchased
+  amount      Int // Amount in cents
+
+  // Stripe info
+  stripeSessionId       String? @unique
+  stripePaymentIntentId String?
+  status                String  @default("pending") // pending, succeeded, failed
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([stripeSessionId])
+}
+
+model InterviewSession {
+  id           String @id @default(cuid())
+  sessionToken String @unique @default(cuid())
+
+  // User relation
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  // Interview config
+  type          String  @default("GENERAL") // BEHAVIORAL, TECHNICAL, CASE_STUDY, GENERAL
+  mode          String  @default("STANDARD") // STANDARD, QUICK (5 questions), DEEP (extended)
+  status        String  @default("READY") // READY, IN_PROGRESS, COMPLETED
+  targetRole    String?
+  targetCompany String?
+  industry      String? // Tech, Finance, Healthcare, Consulting, Startup, etc.
+  difficulty    String  @default("INTERMEDIATE")
+
+  // Session type
+  isFreeTrial Boolean @default(false) // True if this is a daily free session
+  isDailyFree Boolean @default(false) // True if using daily free quota
+
+  // Time tracking (1 voucher code = 15 min)
+  creditsUsed      Int       @default(0) // Legacy - keeping for backward compatibility
+  minutesPurchased Int       @default(15)
+  minutesUsed      Int       @default(0)
+  startedAt        DateTime?
+  completedAt      DateTime?
+  expiresAt        DateTime? // When paid time runs out
+
+  // Voucher code used for this session
+  voucherCodeId String?      @unique
+  voucherCode   VoucherCode? @relation(fields: [voucherCodeId], references: [id])
+
+  // Results & Analysis
+  score        Int?
+  feedback     String? @db.Text
+  strengths    Json? // Array of strength areas
+  improvements Json? // Array of improvement areas
+
+  // PDF Report
+  reportUrl String?
+
+  // Conversation stored as JSON array
+  // [{role: 'ai'|'user', content: string, timestamp: string}]
+  conversation Json @default("[]")
+
+  // Payment info (legacy)
+  paymentId String? @unique
+  email     String? // For receipt
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([sessionToken])
+  @@index([status])
+  @@index([userId])
+}
+
+model Payment {
+  id       String @id @default(cuid())
+  amount   Int // In cents (100 = $1)
+  currency String @default("usd")
+  status   String @default("pending") // pending, succeeded, failed
+
+  stripeSessionId       String? @unique
+  stripePaymentIntentId String?
+
+  minutesPurchased Int     @default(15)
+  email            String?
+
+  sessionToken String? // Links to InterviewSession
+
+  createdAt DateTime @default(now())
+
+  @@index([sessionToken])
+  @@index([stripeSessionId])
+}
+
+// ==========================================
+// VOUCHER CODE SYSTEM
+// ==========================================
+
+// Voucher codes - each code = 1 interview session (15 minutes)
+model VoucherCode {
+  id   String @id @default(cuid())
+  code String @unique // e.g., "INT-ABC12-XY7K"
+
+  // Original purchaser
+  purchasedById String
+  purchasedBy   User   @relation("PurchasedCodes", fields: [purchasedById], references: [id], onDelete: Cascade)
+
+  // Current owner (can be different if gifted/transferred)
+  ownerId String?
+  owner   User?   @relation("OwnedCodes", fields: [ownerId], references: [id], onDelete: SetNull)
+
+  // Status: ACTIVE (unused), USED (redeemed), EXPIRED, REVOKED
+  status String @default("ACTIVE")
+
+  // Usage tracking
+  usedAt         DateTime?
+  usedForSession InterviewSession?
+
+  // Value
+  minutesValue Int @default(15) // Each code = 15 min interview
+
+  // Optional expiry (null = never expires)
+  expiresAt DateTime?
+
+  // Gift tracking
+  giftedAt      DateTime?
+  giftedToEmail String? // Email of gift recipient (for notifications)
+  giftMessage   String?   @db.Text
+
+  // Purchase reference
+  purchaseId String?
+  purchase   VoucherPurchase? @relation(fields: [purchaseId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([code])
+  @@index([ownerId])
+  @@index([purchasedById])
+  @@index([status])
+}
+
+// Purchase history for voucher codes
+model VoucherPurchase {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Package info
+  packageType String // "single", "starter_pack", "pro_pack", "team_pack"
+  quantity    Int // Number of codes purchased
+  amount      Int // Amount in cents
+
+  // Stripe payment info
+  stripeSessionId       String? @unique
+  stripePaymentIntentId String?
+  status                String  @default("pending") // pending, succeeded, failed
+
+  // Generated voucher codes
+  codes VoucherCode[]
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([stripeSessionId])
+}
